@@ -39,13 +39,14 @@ interface VoiceCodec {
         fun localCallMask(): Int =
             MASK_AMR_NB or (if (AmrCodec.wideBandSupported) MASK_AMR_WB else 0)
 
-        /**
-         * İki tarafın ortak desteklediği en iyi codec. Geniş bant varsa o
-         * seçilir; yoksa her cihazda bulunan dar banda düşülür.
-         */
-        fun bestCallCodec(remoteMask: Int): Int {
-            val common = localCallMask() and remoteMask
-            return if (common and MASK_AMR_WB != 0) ID_AMR_WB else ID_AMR_NB
+        /** Ortak codec yoksa null döner. İki taraf da destekliyorsa geniş bant seçilir. */
+        fun bestCallCodec(remoteMask: Int, localMask: Int = localCallMask()): Int? {
+            val common = localMask and remoteMask
+            return when {
+                common and MASK_AMR_WB != 0 -> ID_AMR_WB
+                common and MASK_AMR_NB != 0 -> ID_AMR_NB
+                else -> null
+            }
         }
 
         /** Alıcı tarafta AUDIO_START'taki kimliğe göre codec kurar. */
