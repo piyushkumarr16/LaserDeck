@@ -27,7 +27,7 @@ sealed class CallState {
     data class Dialing(val peer: String, val remoteRinging: Boolean) : CallState()
 
     /** Bizi arıyorlar, zil çalıyor. */
-    data class Incoming(val peer: String) : CallState()
+    data class Incoming(val peer: String, val codecId: Int) : CallState()
 
     /** Konuşma açık. Süre [startedAt] üzerinden hesaplanır. */
     data class Active(
@@ -104,7 +104,6 @@ class CallController(
     /** Taşıyıcı iş parçacığı sesi buraya kuyruklar; ana iş parçacığı da okur. */
     @Volatile private var session: CallAudioSession? = null
     @Volatile private var myTiebreak = 0
-    @Volatile private var remoteMask = VoiceCodec.MASK_AMR_NB
     @Volatile private var timeoutJob: Job? = null
     @Volatile private var lingerJob: Job? = null
     @Volatile private var proximityLock: PowerManager.WakeLock? = null
@@ -181,7 +180,7 @@ class CallController(
         val incoming = _state.value as? CallState.Incoming ?: return
         ringer.stop()
         scope.launch(Dispatchers.IO) {
-            val codecId = VoiceCodec.bestCallCodec(remoteMask)
+            val codecId = incoming.codecId
             send(LinkProtocol.TYPE_CALL_ACCEPT, byteArrayOf(codecId.toByte()))
             startAudio(incoming.peer, codecId)
         }
@@ -274,15 +273,18 @@ class CallController(
 
     private fun onInvite(frame: LinkFrame) {
         val peer = (transport.state.value as? TransportState.Connected)?.peer ?: return
-        if (frame.payload.size < 5) return
+        val codecId = frame.payload.getOrNull(4)?.let { VoiceCodec.bestCallCodec(it.toInt() and 0xFF) }
+        if (codecId == null) {
+            send(LinkProtocol.TYPE_CALL_DECLINE, byteArrayOf(LinkProtocol.DECLINE_USER.toByte()))
+            return
+        }
         val theirTiebreak = LinkProtocol.readMsgId(frame.payload) ?: return
-        remoteMask = frame.payload[4].toInt() and 0xFF
 
         when (val current = _state.value) {
             is CallState.Idle, is CallState.Ended -> {
                 clearLinger()
                 _controls.value = CallControls()
-                beginRinging(peer)
+                beginRinging(peer, codecId)
                 log("Çağrı: $peer arıyor")
             }
 
@@ -290,7 +292,7 @@ class CallController(
                 // İkimiz de aynı anda aradık. Sayısı küçük olan geri çekilir.
                 theirTiebreak > myTiebreak -> {
                     cancelTimeout()
-                    beginRinging(current.peer)
+                    beginRinging(current.peer, codecId)
                     log("Çağrı: aynı anda arama — gelen çağrıya geçildi")
                 }
                 // Eşitlik (4 milyarda bir): kimse çekilmezse ikisi de asılı kalır.
@@ -308,9 +310,9 @@ class CallController(
         }
     }
 
-    private fun beginRinging(peer: String) {
+    private fun beginRinging(peer: String, codecId: Int) {
         ringer.stop()
-        setState(CallState.Incoming(peer))
+        setState(CallState.Incoming(peer, codecId))
         send(LinkProtocol.TYPE_CALL_RINGING, ByteArray(0))
         ringer.startIncoming()
         armTimeout(CallState.Reason.MISSED, asCaller = false)
